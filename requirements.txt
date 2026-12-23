@@ -1,0 +1,2 @@
+# No external Python packages are currently required.
+# Voice feedback uses Windows PowerShell System.Speech.
