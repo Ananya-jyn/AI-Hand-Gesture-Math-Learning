@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>AI Hand Gesture Math Learning</title>
+
+    <style>
+        body {
+            text-align: center;
+            font-family: Arial, sans-serif;
+            background: #f5f5ff;
+        }
+
+        h1 {
+            color: #5145a5;
+        }
+
+        .camera-container {
+            position: relative;
+            width: 640px;
+            max-width: 95%;
+            margin: auto;
+        }
+
+        video, canvas {
+            width: 100%;
+            border-radius: 12px;
+            transform: scaleX(-1);
+        }
+
+        canvas {
+            position: absolute;
+            left: 0;
+            top: 0;
+        }
+
+        #count {
+            font-size: 32px;
+            font-weight: bold;
+            color: #5145a5;
+        }
+
+        #status {
+            font-size: 16px;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h1>Welcome to AI Hand Gesture Math Learning!</h1>
+
+    <p>Show your fingers using one or both hands.</p>
+
+    <div class="camera-container">
+        <video id="video" autoplay playsinline></video>
+        <canvas id="canvas"></canvas>
+    </div>
+
+    <p id="count">Fingers: 0</p>
+    <p id="status">Starting camera...</p>
+
+    <script type="module">
+
+        import {
+            HandLandmarker,
+            FilesetResolver,
+            DrawingUtils
+        } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs";
+
+        const video = document.getElementById("video");
+        const canvas = document.getElementById("canvas");
+        const ctx = canvas.getContext("2d");
+
+        const countDisplay = document.getElementById("count");
+        const statusDisplay = document.getElementById("status");
+
+        let handLandmarker;
+        let lastVideoTime = -1;
+        let lastSentCount = -1;
+
+        // COUNT FINGERS ON ONE HAND
+        function countFingers(landmarks) {
+
+            let fingers = 0;
+
+            // THUMB DETECTION
+            const thumbTip = landmarks[4];
+            const thumbJoint = landmarks[3];
+            const indexBase = landmarks[5];
+
+            const distance = Math.sqrt(
+                Math.pow(thumbTip.x - indexBase.x, 2) +
+                Math.pow(thumbTip.y - indexBase.y, 2)
+            );
+
+            const thumbLength = Math.sqrt(
+                Math.pow(thumbTip.x - thumbJoint.x, 2) +
+                Math.pow(thumbTip.y - thumbJoint.y, 2)
+            );
+
+            if (distance > thumbLength * 2.0) {
+                fingers++;
+            }
+
+            // OTHER FOUR FINGERS
+            const tips = [8, 12, 16, 20];
+            const joints = [6, 10, 14, 18];
+
+            for (let i = 0; i < tips.length; i++) {
+
+                const tip = landmarks[tips[i]];
+                const pip = landmarks[joints[i]];
+
+                if (tip.y < pip.y - 0.03) {
+                    fingers++;
+                }
+            }
+
+            return fingers;
+        }
+
+        // SEND TOTAL COUNT TO PYTHON
+        async function sendCountToPython(count) {
+
+            if (count === lastSentCount) {
+                return;
+            }
+
+            lastSentCount = count;
+
+            try {
+
+                await fetch("/finger-count", {
+                    method: "POST",
+
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+
+                    body: JSON.stringify({
+                        count: count
+                    })
+                });
+
+            } catch (error) {
+
+                statusDisplay.textContent =
+                    "Could not connect to Python.";
+
+            }
+        }
+
+        // START CAMERA AND HAND DETECTION
+        async function startHandGestureLearning() {
+
+            try {
+
+                const vision = await FilesetResolver.forVisionTasks(
+                    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm"
+                );
+
+                handLandmarker = await HandLandmarker.createFromOptions(
+                    vision,
+                    {
+                        baseOptions: {
+                            modelAssetPath:
+                            "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
+                        },
+
+                        runningMode: "VIDEO",
+                        numHands: 2
+                    }
+                );
+
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: true
+                });
+
+                video.srcObject = stream;
+
+                video.addEventListener("loadeddata", () => {
+
+                    canvas.width = video.videoWidth;
+                    canvas.height = video.videoHeight;
+
+                    statusDisplay.textContent =
+                        "Camera and hand detection ready!";
+
+                    detectHands();
+
+                });
+
+            } catch (error) {
+
+                statusDisplay.textContent =
+                    "Error: " + error.message;
+
+                console.error(error);
+
+            }
+        }
+
+        // DETECT AND COUNT BOTH HANDS
+        function detectHands() {
+
+            if (video.currentTime !== lastVideoTime) {
+
+                lastVideoTime = video.currentTime;
+
+                const results = handLandmarker.detectForVideo(
+                    video,
+                    performance.now()
+                );
+
+                ctx.clearRect(
+                    0,
+                    0,
+                    canvas.width,
+                    canvas.height
+                );
+
+                let totalFingers = 0;
+
+                if (
+                    results.landmarks &&
+                    results.landmarks.length > 0
+                ) {
+
+                    const drawingUtils = new DrawingUtils(ctx);
+
+                    // CHECK EVERY DETECTED HAND
+                    for (
+                        let i = 0;
+                        i < results.landmarks.length;
+                        i++
+                    ) {
+
+                        const landmarks = results.landmarks[i];
+
+                        drawingUtils.drawConnectors(
+                            landmarks,
+                            HandLandmarker.HAND_CONNECTIONS
+                        );
+
+                        drawingUtils.drawLandmarks(landmarks);
+
+                        const handCount = countFingers(landmarks);
+
+                        totalFingers += handCount;
+
+                    }
+                }
+
+                countDisplay.textContent =
+                    "Fingers: " + totalFingers;
+
+                sendCountToPython(totalFingers);
+
+            }
+
+            requestAnimationFrame(detectHands);
+        }
+
+        startHandGestureLearning();
+
+    </script>
+
+</body>
+</html>
